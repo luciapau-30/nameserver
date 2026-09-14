@@ -1,0 +1,241 @@
+* A DNS NameServer                                                      :TOC_3:
+:PROPERTIES:
+:CUSTOM_ID: #a-dns-nameserver
+:END:
+
+  - [[#overview][Overview]]
+    - [[#before-you-begin][Before You Begin]]
+    - [[#learning-outcomes][Learning Outcomes]]
+    - [[#starter-code][Starter Code]]
+  - [[#dns-load-balancing][DNS Load Balancing]]
+    - [[#writing-the-dns-server-and-client][Writing the DNS server and client]]
+    - [[#round-robin-load-balancer][Round-Robin Load Balancer]]
+    - [[#geolocation-based-load-balancer][Geolocation-Based Load Balancer]]
+    - [[#nameserver-logging][nameserver Logging]]
+    - [[#testing-nameserver][Testing nameserver]]
+  - [[#submission-instructions][Submission Instructions]]
+  - [[#grading-your-submission][Grading Your Submission]]
+
+** Overview
+:PROPERTIES:
+:CUSTOM_ID: #overview
+:END:
+
+In class, we described how DNS works. In this project, you will implement a DNS nameserver which will support two forms of *load-balancing*: round-robin, and geographic-location based.
+
+*** Before You Begin
+:PROPERTIES:
+:CUSTOM_ID: #before-you-begin
+:END:
+
+To make it easier for us to assign scores for the assignment, please fill out the name, email and other details of every group member in [[./whoami.txt][the whoami.txt file]]. Failure to do this correctly will result in an automatic 5% points deduction.
+
+You can use the VM you downloaded for the previous assignment. However, we'd recommend installing a fresh copy of the VM if you installed additional packages. Follow these [[./vm_setup.org][instructions]].
+
+*** Learning Outcomes
+:PROPERTIES:
+:CUSTOM_ID: #learning-outcomes
+:END:
+
+After completing this programming assignment, students should be able
+to explain how DNS servers work, and understand how they facilitate CDN load-balancing.
+
+*** Starter Code
+:PROPERTIES:
+:CUSTOM_ID: #starter-code
+:END:
+
+Since this may be the first time you are implementing a server, in the =nameserver= directory, we include starter code that (a) will save you some work because it implements some parts for you, especially those that are not networking-related (/e.g.,/ argument parsing), and (b) provides you with a scaffolding on which to base your implementation.
+
+In a later [[#suggested-implementation-step][section]], we also provide you with detailed guidance on how to go about your implementation.
+
+A couple of ground rules:
+- Do not modify =Makefile=.
+- Do not add new =.h= or =.cpp= files. You may add variables and functions to existing classes, but you shouldn't need to add any new classes at all.
+
+** DNS Load Balancing
+:PROPERTIES:
+:CUSTOM_ID: #dns-load-balancing
+:END:
+
+In class, we studied CDNs (Content Distribution Networks), which can be used to serve videos and other content (/e.g.,/ images) to users. To spread the load of serving this content among a group of servers, most CDNs perform some kind of load balancing. A common technique is to configure the CDN's authoritative DNS server to resolve a single domain name to one out of a set of IP addresses belonging to replicated content servers. The DNS server can use various strategies to spread the load, /e.g.,/ round-robin, smallest geographic distance, or current server load (which requires servers to periodically report their statuses to the DNS server).
+
+In this part, you will write a simple DNS server (called =nameserver=) that implements load balancing in two different ways: /round-robin/ and /geographic distance/.
+
+*All your code for this part should reside in the =nameserver= top-level directory.*
+
+=nameserver= should accept the following command line arguments:
+
+#+begin_example
+  --ip [IP]             ip address where DNS server should run
+  --port [PORT]         port number where DNS server should run
+  --domain [DOMAIN]     domain name for which to respond to queries
+  --log-file-name [LOG_FILE_NAME]
+                        name of reverse proxy log file
+  --round-robin-ip-list-file-path [ROUND_ROBIN_IP_LIST_FILE_PATH]
+                        path to a list of IP addresses for round-robin DNS load balancing
+  --network-topology-file-path [NETWORK_TOPOLOGY_FILE_PATH]
+                        path to a topology description file for geolocation-based DNS load balancing
+#+end_example
+
+If =--round-robin-ip-list-file-path= is specified, the nameserver should run in round-robin mode. If =--network-topology-file-path= is specified, the nameserver should run in geographic load balancing mode.
+
+*We guarantee that exactly one of =--round-robin-ip-list-file-path= or =--network-topology-file-path= will be specified (i.e. they are mutually exclusive).*
+
+#+begin_quote
+To simplify your implementation, we give you code that implements argument parsing.
+#+end_quote
+
+*** Writing the DNS server and client
+:PROPERTIES:
+:CUSTOM_ID: #writing-the-dns-server-and-client
+:END:
+
+Implementing a fully-compliant DNS server is very complicated. If you are interested in all the nitty-gritty details, you can read [[https://powerdns.org/hello-dns/][this document]]. 
+
+For this assignment, you will only implement a small subset of that functionality. More specifically, your implementation should be able to answer =A= record (/i.e.,/ IPv4) queries for the domain name passed in the =--domain= command line argument (we will use =video.cdn.assignment2.test= for grading). You don't need to do any recursive resolution.
+
+To make your life easier, we provide some classes that model the DNS messages and their various parts (see =DNS= directory inside =nameserver=). Those classes include methods for serialization/deserialization into DNS wire format.
+
+Here is some sample code to give you an idea and get you started:
+
+#+begin_example
+// Receive query
+std::byte buffer[1024];
+socklen_t client_addr_len = sizeof(client_addr);
+int msgLen = recvfrom(sockfd, buffer, 1024, ...);
+auto queryMessage = DNSMessage::deserialize(std::span(buffer, msgLen));
+
+...
+
+// Send response
+DNSMessage responseMessage = {/* fill in response details */};
+auto serializedResponse = responseMessage.serialize();
+sendto(sockfd, serializedResponse.data(), serializedResponse.size(), ...);
+#+end_example
+
+*** Round-Robin Load Balancer
+:PROPERTIES:
+:CUSTOM_ID: #round-robin-load-balancer
+:END:
+
+One of the ways you will implement =nameserver= is as a simple round-robin based DNS load balancer. It should take as input a list of video server IP addresses on the command line; it responds to each request to resolve the given domain name by returning the next IP address in the list, cycling back to the beginning when the list is exhausted.
+
+=nameserver= will bind to an IP address and port specified as command line arguments. It responds *only* to requests for the domain name specified in the =--domain= command line argument; any other requests should generate a response with =RCODE= = 3 (=NAME_ERROR=).
+
+Example text file format in =sample_round_robin.txt=:
+
+#+begin_example
+10.0.0.1
+10.0.0.2
+10.0.0.3
+#+end_example
+
+*** Geolocation-Based Load Balancer
+:PROPERTIES:
+:CUSTOM_ID: #geolocation-based-load-balancer
+:END:
+
+Next you'll make your DNS server somewhat more sophisticated. Your load balancer must return the closest video server to the client based on the proxy's IP address. In the real world, this would be done by querying a database mapping IP prefixes to geographic locations. For your implementation, however, you will be given information in a text file about the entire state of the network, including IP addresses for clients and servers, links between network nodes, and link costs. Your server will have to return to a given client its closest (in terms of cost) geographic server.
+
+The text file will be represented in the following way:
+
+#+begin_example
+NUM_NODES: <number of hosts and switches in the network>
+<host_id> <CLIENT|SWITCH|SERVER> <IP address|NO_IP>
+(repeats NUM_NODES - 1 times)
+NUM_LINKS: <number of links in the network>
+<origin_id> <destination_id> <cost>
+(repeats NUM_LINKS - 1 times)
+#+end_example
+
+As an example, the network shown above will have the following text
+file, =sample_geography.txt=:
+
+#+begin_example
+NUM_NODES: 6
+0 CLIENT 10.0.0.1
+1 CLIENT 10.0.0.2
+2 SWITCH NO_IP
+3 SWITCH NO_IP
+4 SERVER 10.0.0.3
+5 SERVER 10.0.0.4
+NUM_LINKS: 5
+0 2 1
+1 2 1
+2 3 1
+3 4 6
+3 5 1
+#+end_example
+
+*** nameserver Logging
+:PROPERTIES:
+:CUSTOM_ID: #nameserver-logging
+:END:
+
+Your DNS server must log its activity in a specific format. If the log
+specified by the user already exists, your DNS server must overwrite the
+log. /After each/ valid DNS query it services, it should append the
+following line to the log:
+
+=<client-ip> <query-name> <response-ip>=
+
+- =client-ip= The IP address of the client who sent the query.
+- =query-name= The hostname the client is trying to resolve.
+- =response-ip= The IP address you return in response.
+
+*** Testing nameserver
+:PROPERTIES:
+:CUSTOM_ID: #testing-nameserver
+:END:
+
+You can use any DNS client utility (e.g. dig, nslookup, host) to test
+your nameserver.
+
+For example, if the nameserver is running on =10.0.3.100= on port =53=,
+you can run:
+
+#+begin_example
+dig @10.0.3.100 -p 53 <domain_name>
+#+end_example
+
+** Submission Instructions
+:PROPERTIES:
+:CUSTOM_ID: #submission-instructions
+:END:
+
+You should *only* change code in the =nameserver= directory. You are not permitted to change anything in =grader=.
+
+When you're done with part B, you should commit and push your implementation to your GitHub repository.   
+
+** Grading Your Submission
+:PROPERTIES:
+:CUSTOM_ID: #grading-your-submission
+:END:
+
+We also provide our =grader= so you can run it and make sure that your
+code works correctly before submitting. 
+
+Specifically, you can run the grader by doing the following:
+
+#+begin_example
+    cd grader
+    sudo python3 grader.py
+#+end_example
+
+The grader outputs the score that you can expect for your submission.
+
+After you submit, we will download your submitted code, and run the
+grader as follows to verify your score. We will evaluate your submission
+using the following commands.
+
+#+begin_example
+cd miProxy
+make clean; make
+cd ../grader
+sudo python3 grader.py
+#+end_example
+
+You might want to double-check that this sequence of commands works on
+your submission.
+

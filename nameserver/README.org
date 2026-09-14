@@ -1,0 +1,277 @@
+* Suggested Implementation Steps			:TOC_3:
+:PROPERTIES:
+:CUSTOM_ID: suggested-implementation-steps
+:END:
+
+  - [[#step-0-build-the-starter-code][Step 0: Build the Starter Code]]
+  - [[#step-1-implement-logging][Step 1: Implement Logging]]
+  - [[#step-2-implement-round-robin-selection][Step 2: Implement Round-Robin Selection]]
+  - [[#step-3-implement-geolocation-selection][Step 3: Implement Geolocation Selection]]
+  - [[#step-4-implement-dns-response-construction][Step 4: Implement DNS Response Construction]]
+    - [[#buildresponse][=buildResponse()=]]
+    - [[#buildbaseresponse][=buildBaseResponse()=]]
+    - [[#buildarecordanswer][=buildARecordAnswer()=]]
+  - [[#step-5-implement-the-udp-server-loop][Step 5: Implement the UDP Server Loop]]
+  - [[#step-6-test-round-robin-mode-manually][Step 6: Test Round-Robin Mode Manually]]
+  - [[#step-7-run-the-grader][Step 7: Run the Grader]]
+  - [[#other-advice][Other advice]]
+
+** Step 0: Build the Starter Code
+:PROPERTIES:
+:CUSTOM_ID: step-0-build-the-starter-code
+:END:
+
+From the =nameserver= directory, run:
+
+#+begin_example
+make clean
+make
+#+end_example
+
+Before writing logic, read these files so you understand the structure:
+
+- =nameserver.cpp=
+- =NameServerApp.cpp=
+- =NameServerConfig.cpp=
+- =DnsServer.cpp=
+- =DnsQueryHandler.cpp=
+- =RoundRobinLoadBalancer.cpp=
+- =GeolocationLoadBalancer.cpp=
+- =TopologyParser.cpp=
+- =NameServerLogger.cpp=
+
+Also inspect the provided DNS support library in =DNS/=, especially:
+
+- =DNSMessage.h=
+- =DNSHeader.h=
+- =DNSQuestion.h=
+- =DNSResourceRecord.h=
+- =DNSDomainName.h=
+
+You will use those classes to deserialize incoming DNS packets and
+serialize outgoing responses.
+
+** Step 1: Implement Logging
+:PROPERTIES:
+:CUSTOM_ID: step-1-implement-logging
+:END:
+
+File: =NameServerLogger.cpp=
+
+Implement logging as follows:
+- Open the log file in truncate mode when the nameserver starts.
+- Implement =logResolution()= so it appends one line in this format:
+
+#+begin_example
+<client-ip> <query-name> <response-ip>
+#+end_example
+
+Important:
+- Only successful queries should be logged.
+- Invalid domain lookups should not be logged.
+- The grader expects the query name without an extra trailing dot.
+
+You can test this piece by calling the logger from a small temporary
+program, or by finishing later stages and checking the output file after a
+few DNS queries.
+
+** Step 2: Implement Round-Robin Selection
+:PROPERTIES:
+:CUSTOM_ID: step-2-implement-round-robin-selection
+:END:
+
+File: =RoundRobinLoadBalancer.cpp=
+
+The constructor already loads the IP address list from the file. Your job
+is to implement =selectServerIpForClient()= as follows:
+- Return the next server IP in =serverIps=.
+- Advance =nextIndex= so the next successful query gets the next server.
+- Wrap back to index 0 when you reach the end of the list.
+
+Important:
+- The load balancer should not decide whether a query is valid. It should
+  only choose an IP address when asked.
+- Invalid DNS queries should not consume a round-robin slot. That is why
+  the DNS handler should only call the load balancer for valid queries.
+
+** Step 3: Implement Geolocation Selection
+:PROPERTIES:
+:CUSTOM_ID: step-3-implement-geolocation-selection
+:END:
+
+File: =GeolocationLoadBalancer.cpp=
+
+The constructor already calls =TopologyParser::parseFromFile()=. Your job
+is to implement =selectServerIpForClient()=.
+
+Task:
+
+1. Find the client node corresponding to the source IP address.
+2. If the client IP does not exist in the topology, return =std::nullopt=.
+3. Compute shortest-path distances from the client to all reachable nodes.
+4. Among all reachable SERVER nodes, pick the one with the smallest
+   distance.
+5. Return that server's IP address.
+6. If no server is reachable, return =std::nullopt=.
+
+Recommended algorithm:
+- Use Dijkstra's algorithm.
+
+Why Dijkstra?
+- Link costs are nonnegative.
+- Topologies in this project are small.
+- It is straightforward to implement using a priority queue.
+
+Suggested data structures:
+- =std::priority_queue= for the frontier
+- =std::unordered_map<int, int>= for distances
+
+Tie-breaking: If two servers are at the same minimum distance, choose one deterministically. A simple rule is to choose the smaller node ID. That makes your implementation predictable and easier to debug.
+
+** Step 4: Implement DNS Response Construction
+:PROPERTIES:
+:CUSTOM_ID: step-4-implement-dns-response-construction
+:END:
+
+File: =DnsQueryHandler.cpp=
+
+This is the most important file conceptually. It connects the DNS protocol
+to your load-balancing logic.
+
+You need to implement three functions:
+- =buildResponse()=
+- =buildBaseResponse()=
+- =buildARecordAnswer()=
+
+*** =buildResponse()=
+
+1. Extract the question name from =queryMessage.question.QNAME=.
+2. Normalize it so comparison is case-insensitive and fully-qualified.
+3. Check that the message contains exactly one question.
+4. If the domain name does not match the configured domain, return a
+   response with =RCODE = NAME_ERROR=.
+5. If the query type is not =A= or the class is not =IN=, return a
+   =NO_ERROR= response with zero answers.
+6. Ask the load balancer for a server IP.
+7. If no server is available, return a =NO_ERROR= response with zero
+   answers.
+8. Otherwise, add one =A= record to the answer section.
+9. Update =ANCOUNT=.
+10. Log the successful resolution.
+
+*** =buildBaseResponse()=
+
+This helper should create a response message that:
+- copies the query ID
+- copies the original question
+- sets =QR = 1=
+- sets =AA = 1=
+- preserves =RD= from the query
+- sets =RA = 0=
+- sets the given =RCODE=
+- initializes answer counts correctly
+
+*** =buildARecordAnswer()=
+
+This helper should create a =DNSResourceRecord= with:
+- =NAME= equal to the queried domain name
+- =TYPE = A=
+- =CLASS = IN=
+- =TTL= set to a small value such as 0
+- =RDLENGTH = 4=
+- =RDATA= containing the IPv4 address returned by the load balancer
+
+** Step 5: Implement the UDP Server Loop
+:PROPERTIES:
+:CUSTOM_ID: step-5-implement-the-udp-server-loop
+:END:
+
+File: =DnsServer.cpp=
+
+The constructor already creates and binds the UDP socket. Your job is to
+implement =run()=. Here are suggested steps for this:
+
+1. Allocate a fixed-size receive buffer.
+2. Call =recvfrom()= to receive the next datagram.
+3. Deserialize the bytes into a =DNSMessage=.
+4. Convert the sender's socket address into a dotted-decimal client IP.
+5. Pass the parsed message and client IP to =queryHandler.buildResponse()=.
+6. Serialize the response.
+7. Send it with =sendto()=.
+8. Repeat forever.
+
+Error handling:
+- If deserialization fails, ignore the malformed packet and continue.
+- Avoid crashing the whole server on one bad request.
+
+** Step 6: Test Round-Robin Mode Manually
+:PROPERTIES:
+:CUSTOM_ID: step-6-test-round-robin-mode-manually
+:END:
+
+Create a small IP list file and run:
+
+#+begin_example
+./nameserver \
+  --ip 127.0.0.1 \
+  --port 9500 \
+  --domain video.cdn.assignment2.test \
+  --log-file-name nameserver_log.txt \
+  --round-robin-ip-list-file-path ../grader/resources/sample_round_robin_ip_list.txt
+#+end_example
+
+In another terminal, query it repeatedly:
+
+#+begin_example
+dig @127.0.0.1 -p 9500 video.cdn.assignment2.test
+#+end_example
+
+Check:
+
+- the answer changes in round-robin order
+- invalid domains return NXDOMAIN behavior
+- the log file is updated only for valid queries
+
+** Step 7: Run the Grader
+:PROPERTIES:
+:CUSTOM_ID: step-7-run-the-grader
+:END:
+
+It is harder to test the geolocation server manually, so you might have to run the grader as follows:
+
+#+begin_example
+cd ../grader
+sudo python3 grader.py
+#+end_example
+
+If a test fails:
+- read the test case carefully
+- identify whether the problem is in DNS handling, logging, round-robin
+  state, or geolocation selection
+- fix one issue at a time
+
+** Other advice
+:PROPERTIES:
+:CUSTOM_ID: other-advice
+:END:
+
+These are common mistakes to avoid:
+- Logging invalid queries.
+- Logging the query name with an unexpected trailing dot.
+- Advancing round-robin state for failed lookups.
+- Returning an answer for the wrong domain.
+- Forgetting to set =ANCOUNT= when you include an answer.
+- Returning malformed DNS headers.
+- Failing to handle unsupported query types cleanly.
+- Not handling the case where no path to a server exists.
+- Choosing servers nondeterministically in tie cases.
+
+We reiterate that you should:
+- Implement one file at a time.
+- Test each stage before moving to the next.
+- Use helper functions where the code starts getting repetitive.
+- Keep DNS logic in =DnsQueryHandler= and keep policy logic in the load
+  balancers.
+- When debugging, print intermediate values such as the queried domain,
+  selected server, and shortest-path distances.
+
