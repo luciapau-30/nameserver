@@ -10,7 +10,7 @@ public:
     void logResolution(const std::string& clientIp, const std::string& queryName, const std::string& responseIp);
 
 private:
-    std::ofstream output;
+    std::ofstream output; /// file log to be writtten in
 };
 
 #endif

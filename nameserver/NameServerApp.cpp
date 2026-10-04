@@ -14,16 +14,21 @@
 
 int NameServerApp::run(int argc, char* argv[]) {
     try {
+
+        // parse command line, create logger etc . logger records succesfull queries in atext file 
         const NameServerConfig config = NameServerConfig::parseFromCommandLine(argc, argv);
         NameServerLogger logger(config.logFileName);
 
         std::unique_ptr<ILoadBalancer> loadBalancer;
+
+        /// if round robin was chosen, use that one, else us the other 
         if (config.roundRobinIpListFilePath.has_value()) {
             loadBalancer = std::make_unique<RoundRobinLoadBalancer>(*config.roundRobinIpListFilePath);
         } else {
             loadBalancer = std::make_unique<GeolocationLoadBalancer>(*config.networkTopologyFilePath);
         }
 
+        
         DnsQueryHandler queryHandler(config.domainName, *loadBalancer, logger);
         DnsServer server(config, queryHandler);
         server.run();
